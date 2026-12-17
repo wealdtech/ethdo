@@ -1,4 +1,6 @@
 dev:
+ - add opt-in dynamic SSZ decoding for non-mainnet presets in `validator exit`
+ - skip the public mainnet fallback when custom spec support is enabled
  
 1.39.1:
  - refactor sync committee to use slot endpoint rather than epoch query param

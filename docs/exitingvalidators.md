@@ -76,6 +76,8 @@ Regardless of your method used above, it is important to confirm that the "Synci
 
 For networks with a non-mainnet preset such as Gnosis, add `--custom-spec-support` after `validator exit` to enable dynamic SSZ decoding. The option is off by default and is only available on `validator exit`. You can also set `ETHDO_CUSTOM_SPEC_SUPPORT=true` or `custom-spec-support: true` in the configuration file.
 
+With `--custom-spec-support` enabled, `validator exit` still tries local endpoints when no connection is supplied, but does not fall back to the public mainnet endpoint. Use `--connection` to select the intended node on a non-mainnet network. Dynamic decoding does not verify which network the node serves.
+
 Once the preparation is complete you should select either basic or advanced operation, depending on your requirements.
 
 ## Basic operation

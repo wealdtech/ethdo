@@ -79,6 +79,10 @@ func ConnectToBeaconNode(ctx context.Context, opts *ConnectOpts) (eth2client.Ser
 		}
 	}
 
+	if opts.CustomSpecSupport {
+		return nil, errors.New("failed to connect to a local beacon node with --custom-spec-support; specify a beacon node with --connection")
+	}
+
 	// The user did not provide a connection, so attempt to use the fallback node.
 	if opts.LogFallback {
 		fmt.Fprintf(os.Stderr, "No connection supplied with --connection parameter and no local beacon node found, attempting to use mainnet fallback\n")

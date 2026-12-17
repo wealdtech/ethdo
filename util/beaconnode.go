@@ -56,24 +56,21 @@ func ConnectToBeaconNode(ctx context.Context, opts *ConnectOpts) (eth2client.Ser
 		return nil, errors.New("no timeout specified")
 	}
 
-	if opts.Address != "" {
+	conn := beaconNodeConnection{
+		address:           opts.Address,
+		timeout:           opts.Timeout,
+		allowInsecure:     opts.AllowInsecure,
+		customSpecSupport: opts.CustomSpecSupport,
+	}
+	if conn.address != "" {
 		// We have an explicit address; use it.
-		return connectToBeaconNode(ctx, &beaconNodeConnection{
-			address:           opts.Address,
-			timeout:           opts.Timeout,
-			allowInsecure:     opts.AllowInsecure,
-			customSpecSupport: opts.CustomSpecSupport,
-		})
+		return connectToBeaconNode(ctx, &conn)
 	}
 
 	// Try the defaults.
 	for _, address := range defaultBeaconNodeAddresses {
-		client, err := connectToBeaconNode(ctx, &beaconNodeConnection{
-			address:           address,
-			timeout:           opts.Timeout,
-			allowInsecure:     opts.AllowInsecure,
-			customSpecSupport: opts.CustomSpecSupport,
-		})
+		conn.address = address
+		client, err := connectToBeaconNode(ctx, &conn)
 		if err == nil {
 			return client, nil
 		}
@@ -87,12 +84,9 @@ func ConnectToBeaconNode(ctx context.Context, opts *ConnectOpts) (eth2client.Ser
 	if opts.LogFallback {
 		fmt.Fprintf(os.Stderr, "No connection supplied with --connection parameter and no local beacon node found, attempting to use mainnet fallback\n")
 	}
-	client, err := connectToBeaconNode(ctx, &beaconNodeConnection{
-		address:           fallbackBeaconNode,
-		timeout:           opts.Timeout,
-		allowInsecure:     true,
-		customSpecSupport: opts.CustomSpecSupport,
-	})
+	conn.address = fallbackBeaconNode
+	conn.allowInsecure = true
+	client, err := connectToBeaconNode(ctx, &conn)
 	if err == nil {
 		return client, nil
 	}

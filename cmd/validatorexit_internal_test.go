@@ -15,10 +15,12 @@ package cmd
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
-	"github.com/rs/zerolog"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 )
@@ -39,13 +41,9 @@ func TestCustomSpecSupportFlagScope(t *testing.T) {
 }
 
 func TestValidatorExitCustomSpecSupportInputs(t *testing.T) {
-	registry := viper.GetViper()
-	previousRegistry := *registry
-	logLevel := zerolog.GlobalLevel()
-	t.Cleanup(func() {
-		*registry = previousRegistry
-		zerolog.SetGlobalLevel(logLevel)
-	})
+	const caseEnv = "ETHDO_TEST_VALIDATOR_EXIT_INPUT_CASE"
+	const checked = "checked custom spec support input: "
+	childCase := os.Getenv(caseEnv)
 
 	for _, test := range []struct {
 		name   string
@@ -60,11 +58,20 @@ func TestValidatorExitCustomSpecSupportInputs(t *testing.T) {
 		{name: "flag on", config: "{}", flag: "--custom-spec-support", want: true},
 		{name: "flag overrides env and config", config: "custom-spec-support: true", env: "true", flag: "--custom-spec-support=false"},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			*registry = *viper.New()
-			previousConfig := cfgFile
+		switch childCase {
+		case "":
+			t.Run(test.name, func(t *testing.T) {
+				// Each case starts with its own Cobra flags and Viper registry.
+				child := exec.Command(os.Args[0], "-test.run=^TestValidatorExitCustomSpecSupportInputs$", "-test.v")
+				child.Env = append(slices.DeleteFunc(os.Environ(), func(entry string) bool {
+					return strings.HasPrefix(entry, "ETHDO_")
+				}), caseEnv+"="+test.name)
+				output, err := child.CombinedOutput()
+				require.NoError(t, err, "%s", output)
+				require.Contains(t, string(output), checked+test.name)
+			})
+		case test.name:
 			cfgFile = filepath.Join(t.TempDir(), "ethdo.yaml")
-			t.Cleanup(func() { cfgFile = previousConfig })
 			require.NoError(t, os.WriteFile(cfgFile, []byte(test.config), 0o600))
 			t.Setenv("ETHDO_CUSTOM_SPEC_SUPPORT", test.env)
 			initConfig()
@@ -76,16 +83,13 @@ func TestValidatorExitCustomSpecSupportInputs(t *testing.T) {
 			leaf, flags, err := RootCmd.Find(args)
 			require.NoError(t, err)
 			require.Same(t, validatorExitCmd, leaf)
-			flag := leaf.Flags().Lookup("custom-spec-support")
-			require.NotNil(t, flag)
-			t.Cleanup(func() {
-				require.NoError(t, flag.Value.Set(flag.DefValue))
-				flag.Changed = false
-			})
 			require.NoError(t, leaf.ParseFlags(flags))
 			viper.Set("remote", "test") // Skip local wallet store setup.
 			require.NoError(t, persistentPreRunE(leaf, nil))
 			require.Equal(t, test.want, viper.GetBool("custom-spec-support"))
-		})
+			t.Log(checked + test.name)
+			return
+		}
 	}
+	require.Empty(t, childCase, "unknown precedence test case")
 }

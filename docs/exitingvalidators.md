@@ -74,6 +74,8 @@ Note that some consensus nodes may require configuration to serve their REST API
 
 Regardless of your method used above, it is important to confirm that the "Syncing" value is "false".  If this is "true" it means that the node is currently syncing, and you will need to wait for the process to finish before proceeding.
 
+For networks with a non-mainnet preset such as Gnosis, add `--custom-spec-support` after `validator exit` to enable dynamic SSZ decoding. The option is off by default and is only available on `validator exit`. You can also set `ETHDO_CUSTOM_SPEC_SUPPORT=true` or `custom-spec-support: true` in the configuration file.
+
 Once the preparation is complete you should select either basic or advanced operation, depending on your requirements.
 
 ## Basic operation

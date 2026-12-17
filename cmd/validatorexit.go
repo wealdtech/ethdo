@@ -59,6 +59,7 @@ func init() {
 	validatorFlags(validatorExitCmd)
 	validatorExitCmd.Flags().String("epoch", "", "Epoch at which to exit (defaults to current epoch)")
 	validatorExitCmd.Flags().Bool("prepare-offline", false, "Create files for offline use")
+	validatorExitCmd.Flags().Bool("custom-spec-support", false, "Use slower dynamic SSZ decoding for non-mainnet presets such as Gnosis")
 	validatorExitCmd.Flags().String("validator", "", "Validator to exit")
 	validatorExitCmd.Flags().String("signed-operations", "", "Use pre-defined JSON signed operation as created by --json to transmit the exit operations (reads from exit-operations.json if not present)")
 	validatorExitCmd.Flags().Bool("offline", false, "Do not attempt to connect to a beacon node to obtain information for the operation")
@@ -72,6 +73,9 @@ func validatorExitBindings(cmd *cobra.Command) {
 		panic(err)
 	}
 	if err := viper.BindPFlag("prepare-offline", cmd.Flags().Lookup("prepare-offline")); err != nil {
+		panic(err)
+	}
+	if err := viper.BindPFlag("custom-spec-support", cmd.Flags().Lookup("custom-spec-support")); err != nil {
 		panic(err)
 	}
 	if err := viper.BindPFlag("validator", cmd.Flags().Lookup("validator")); err != nil {

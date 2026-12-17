@@ -16,6 +16,7 @@ package util
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,23 +25,28 @@ import (
 	"testing"
 	"time"
 
+	eth2client "github.com/attestantio/go-eth2-client"
+	"github.com/attestantio/go-eth2-client/api"
 	"github.com/stretchr/testify/require"
 )
 
 func TestConnectToBeaconNodeRoutes(t *testing.T) {
 	for _, test := range []struct {
-		name        string
-		explicit    string
-		localActive bool
-		fallback    string
-		custom      bool
-		logFallback bool
-		attempts    []string
-		wantWarning bool
-		wantError   string
+		name            string
+		explicit        string
+		localActive     bool
+		fallback        string
+		custom          bool
+		allowInsecure   bool
+		logFallback     bool
+		attempts        []string
+		wantWarning     bool
+		wantHTTPWarning bool
+		wantError       string
 	}{
-		{name: "explicit", explicit: "explicit", custom: true, attempts: []string{"explicit"}},
-		{name: "explicit failure", explicit: "down", custom: true, attempts: []string{"down"}, wantError: "failed to connect to beacon node"},
+		{name: "explicit", explicit: "explicit", custom: true, attempts: []string{"explicit"}, wantHTTPWarning: true},
+		{name: "explicit allow insecure", explicit: "explicit", allowInsecure: true, attempts: []string{"explicit"}},
+		{name: "explicit failure", explicit: "down", custom: true, attempts: []string{"down"}, wantError: "failed to connect to beacon node", wantHTTPWarning: true},
 		{name: "second local", localActive: true, custom: true, attempts: []string{"down", "local"}},
 		{name: "fallback", logFallback: true, attempts: []string{"down", "fallback"}, wantWarning: true},
 		{name: "quiet fallback", attempts: []string{"down", "fallback"}},
@@ -48,7 +54,7 @@ func TestConnectToBeaconNodeRoutes(t *testing.T) {
 		{name: "no custom fallback", custom: true, logFallback: true, attempts: []string{"down"}, wantError: "--connection"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			var attempts []string
+			var attempts, specRequests []string
 			var mu sync.Mutex
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				node, endpoint, _ := strings.Cut(strings.TrimPrefix(req.URL.Path, "/"), "/")
@@ -65,6 +71,15 @@ func TestConnectToBeaconNodeRoutes(t *testing.T) {
 					_, _ = io.WriteString(w, `{"data":{"head_slot":"1","sync_distance":"0","is_syncing":false}}`)
 				case "eth/v1/node/version":
 					_, _ = io.WriteString(w, `{"data":{"version":"test"}}`)
+				case "eth/v2/debug/beacon/states/head":
+					w.Header().Set("Content-Type", "application/octet-stream")
+					w.Header().Set("Eth-Consensus-Version", "phase0")
+					_, _ = w.Write([]byte{0})
+				case "eth/v1/config/spec":
+					mu.Lock()
+					specRequests = append(specRequests, node)
+					mu.Unlock()
+					_, _ = io.WriteString(w, `{"data":{}}`)
 				default:
 					t.Errorf("unexpected request to %s", req.URL.Path)
 					http.NotFound(w, req)
@@ -78,23 +93,21 @@ func TestConnectToBeaconNodeRoutes(t *testing.T) {
 			if test.localActive {
 				defaultBeaconNodeAddresses = append(defaultBeaconNodeAddresses, server.URL+"/local")
 			}
-			fallbackBeaconNode = server.URL + "/fallback"
+			// The mapped address still reaches the test listener but exercises the remote HTTP warning.
+			host, port, err := net.SplitHostPort(server.Listener.Addr().String())
+			require.NoError(t, err)
+			mappedURL := "http://" + net.JoinHostPort("::ffff:"+host, port)
+			fallbackBeaconNode = mappedURL + "/fallback"
 			if test.fallback != "" {
-				fallbackBeaconNode = server.URL + "/" + test.fallback
+				fallbackBeaconNode = mappedURL + "/" + test.fallback
 			}
 
-			stderr, err := os.CreateTemp(t.TempDir(), "stderr")
-			require.NoError(t, err)
-			previousStderr := os.Stderr
-			t.Cleanup(func() {
-				os.Stderr = previousStderr
-				require.NoError(t, stderr.Close())
-			})
-			os.Stderr = stderr
+			stderr := captureBeaconNodeOutput(t, &os.Stderr)
+			stdout := captureBeaconNodeOutput(t, &os.Stdout)
 
-			opts := &ConnectOpts{Timeout: time.Second, CustomSpecSupport: test.custom, LogFallback: test.logFallback}
+			opts := &ConnectOpts{Timeout: time.Second, CustomSpecSupport: test.custom, AllowInsecure: test.allowInsecure, LogFallback: test.logFallback}
 			if test.explicit != "" {
-				opts.Address = server.URL + "/" + test.explicit
+				opts.Address = mappedURL + "/" + test.explicit
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -108,7 +121,17 @@ func TestConnectToBeaconNodeRoutes(t *testing.T) {
 				require.Nil(t, client)
 			} else {
 				require.NoError(t, err)
-				require.NotNil(t, client)
+				// Both decoders reject the short SSZ response. Only dynamic decoding fetches the spec.
+				_, err := client.(eth2client.BeaconStateProvider).BeaconState(ctx, &api.BeaconStateOpts{State: "head"})
+				require.ErrorContains(t, err, "failed to decode phase0 beacon state")
+				mu.Lock()
+				gotSpecs := append([]string(nil), specRequests...)
+				mu.Unlock()
+				if test.custom {
+					require.Equal(t, test.attempts[len(test.attempts)-1:], gotSpecs)
+				} else {
+					require.Empty(t, gotSpecs)
+				}
 			}
 			warning, err := os.ReadFile(stderr.Name())
 			require.NoError(t, err)
@@ -117,8 +140,28 @@ func TestConnectToBeaconNodeRoutes(t *testing.T) {
 			} else {
 				require.Empty(t, warning)
 			}
+			warning, err = os.ReadFile(stdout.Name())
+			require.NoError(t, err)
+			if test.wantHTTPWarning {
+				require.Contains(t, string(warning), "Connections to remote beacon nodes should be secure")
+			} else {
+				require.Empty(t, warning)
+			}
 		})
 	}
+}
+
+func captureBeaconNodeOutput(t *testing.T, stream **os.File) *os.File {
+	t.Helper()
+	file, err := os.CreateTemp(t.TempDir(), "beacon-node-output")
+	require.NoError(t, err)
+	previous := *stream
+	*stream = file
+	t.Cleanup(func() {
+		*stream = previous
+		require.NoError(t, file.Close())
+	})
+	return file
 }
 
 func TestConnectToBeaconNodeValidatesOptions(t *testing.T) {

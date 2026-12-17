@@ -78,6 +78,8 @@ For networks with a non-mainnet preset such as Gnosis, add `--custom-spec-suppor
 
 With `--custom-spec-support` enabled, `validator exit` still tries local endpoints when no connection is supplied, but does not fall back to the public mainnet endpoint. Use `--connection` to select the intended node on a non-mainnet network. Dynamic decoding does not verify which network the node serves.
 
+When `validator exit` connects, it uses the same beacon client for any chain data it fetches and for submitting exits. Online runs use `offline-preparation.json` for signing data if a valid file is present. Changing `--connection` does not replace that file. When switching networks, remove the old file or regenerate it against the intended node with `--prepare-offline`. Neither `--prepare-offline` nor `--json` submits exits. `--offline` reads the preparation file without making a beacon connection.
+
 Once the preparation is complete you should select either basic or advanced operation, depending on your requirements.
 
 ## Basic operation

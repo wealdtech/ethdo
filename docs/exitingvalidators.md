@@ -76,7 +76,7 @@ Regardless of your method used above, it is important to confirm that the "Synci
 
 For networks with a non-mainnet preset such as Gnosis, add `--custom-spec-support` after `validator exit` to enable dynamic SSZ decoding. The option is off by default and is only available on `validator exit`. You can also set `ETHDO_CUSTOM_SPEC_SUPPORT=true` or `custom-spec-support: true` in the configuration file.
 
-With `--custom-spec-support` enabled, `validator exit` still tries local endpoints when no connection is supplied, but does not fall back to the public mainnet endpoint. Use `--connection` to select the intended node on a non-mainnet network. Dynamic decoding does not verify which network the node serves.
+With `--custom-spec-support` enabled, `validator exit` still tries local endpoints when no connection is supplied, but does not fall back to the public mainnet endpoint. If none connect, the error lists the local addresses tried. Use `--connection` to select the intended node on a non-mainnet network. Dynamic decoding does not verify which network the node serves.
 
 When `validator exit` connects, it uses the same beacon client for any chain data it fetches and for submitting exits. Online runs use `offline-preparation.json` for signing data if a valid file is present. Changing `--connection` does not replace that file. When switching networks, remove the old file or regenerate it against the intended node with `--prepare-offline`. Neither `--prepare-offline` nor `--json` submits exits. `--offline` reads the preparation file without making a beacon connection.
 

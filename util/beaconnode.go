@@ -15,6 +15,7 @@ package util
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -68,16 +69,23 @@ func ConnectToBeaconNode(ctx context.Context, opts *ConnectOpts) (eth2client.Ser
 	}
 
 	// Try the defaults.
+	var probeErrors []error
 	for _, address := range defaultBeaconNodeAddresses {
 		conn.address = address
 		client, err := connectToBeaconNode(ctx, &conn)
 		if err == nil {
 			return client, nil
 		}
+		if opts.CustomSpecSupport {
+			probeErrors = append(probeErrors, fmt.Errorf("%s: %w", address, err))
+		}
 	}
 
 	if opts.CustomSpecSupport {
-		return nil, errors.New("failed to connect to a local beacon node with --custom-spec-support; specify a beacon node with --connection")
+		return nil, stderrors.Join(
+			errors.New("no local beacon node available and the public mainnet fallback is disabled for custom spec support; specify a beacon node with --connection"),
+			stderrors.Join(probeErrors...),
+		)
 	}
 
 	// The user did not provide a connection, so attempt to use the fallback node.

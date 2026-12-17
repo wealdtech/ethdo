@@ -34,7 +34,7 @@ func TestConnectToBeaconNodeRoutes(t *testing.T) {
 	for _, test := range []struct {
 		name            string
 		explicit        string
-		localActive     bool
+		secondLocal     string
 		fallback        string
 		custom          bool
 		allowInsecure   bool
@@ -43,15 +43,16 @@ func TestConnectToBeaconNodeRoutes(t *testing.T) {
 		wantWarning     bool
 		wantHTTPWarning bool
 		wantError       string
+		wantProbeErrors bool
 	}{
 		{name: "explicit", explicit: "explicit", custom: true, attempts: []string{"explicit"}, wantHTTPWarning: true},
 		{name: "explicit allow insecure", explicit: "explicit", allowInsecure: true, attempts: []string{"explicit"}},
 		{name: "explicit failure", explicit: "down", custom: true, attempts: []string{"down"}, wantError: "failed to connect to beacon node", wantHTTPWarning: true},
-		{name: "second local", localActive: true, custom: true, attempts: []string{"down", "local"}},
+		{name: "second local", secondLocal: "local", custom: true, attempts: []string{"down", "local"}},
 		{name: "fallback", logFallback: true, attempts: []string{"down", "fallback"}, wantWarning: true},
 		{name: "quiet fallback", attempts: []string{"down", "fallback"}},
 		{name: "fallback failure", fallback: "down", attempts: []string{"down", "down"}, wantError: "failed to connect to any beacon node"},
-		{name: "no custom fallback", custom: true, logFallback: true, attempts: []string{"down"}, wantError: "--connection"},
+		{name: "no custom fallback", secondLocal: "down-2", custom: true, logFallback: true, attempts: []string{"down", "down-2"}, wantError: "public mainnet fallback is disabled", wantProbeErrors: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var attempts, specRequests []string
@@ -64,7 +65,7 @@ func TestConnectToBeaconNodeRoutes(t *testing.T) {
 					mu.Lock()
 					attempts = append(attempts, node)
 					mu.Unlock()
-					if node == "down" {
+					if strings.HasPrefix(node, "down") {
 						http.Error(w, "unavailable", http.StatusServiceUnavailable)
 						return
 					}
@@ -90,8 +91,8 @@ func TestConnectToBeaconNodeRoutes(t *testing.T) {
 			locals, fallback := defaultBeaconNodeAddresses, fallbackBeaconNode
 			t.Cleanup(func() { defaultBeaconNodeAddresses, fallbackBeaconNode = locals, fallback })
 			defaultBeaconNodeAddresses = []string{server.URL + "/down"}
-			if test.localActive {
-				defaultBeaconNodeAddresses = append(defaultBeaconNodeAddresses, server.URL+"/local")
+			if test.secondLocal != "" {
+				defaultBeaconNodeAddresses = append(defaultBeaconNodeAddresses, server.URL+"/"+test.secondLocal)
 			}
 			// The mapped address still reaches the test listener but exercises the remote HTTP warning.
 			host, port, err := net.SplitHostPort(server.Listener.Addr().String())
@@ -119,6 +120,18 @@ func TestConnectToBeaconNodeRoutes(t *testing.T) {
 			if test.wantError != "" {
 				require.ErrorContains(t, err, test.wantError)
 				require.Nil(t, client)
+				if test.wantProbeErrors {
+					require.ErrorIs(t, err, eth2client.ErrNotActive)
+					require.ErrorContains(t, err, "--connection")
+					require.NotContains(t, err.Error(), "--custom-spec-support")
+					remaining := err.Error()
+					for _, node := range test.attempts {
+						diagnostic := server.URL + "/" + node + ": failed to connect to beacon node: " + eth2client.ErrNotActive.Error()
+						_, rest, found := strings.Cut(remaining, diagnostic)
+						require.True(t, found, "missing or out-of-order diagnostic for %s in %q", node, remaining)
+						remaining = rest
+					}
+				}
 			} else {
 				require.NoError(t, err)
 				// Both decoders reject the short SSZ response. Only dynamic decoding fetches the spec.

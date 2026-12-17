@@ -42,6 +42,7 @@ func process(ctx context.Context, data *dataIn) (*dataOut, error) {
 	}
 	syncCommitteeResponse, err := data.eth2Client.(eth2client.SyncCommitteesProvider).SyncCommittee(ctx, &api.SyncCommitteeOpts{
 		State: state,
+		Epoch: &epoch,
 	})
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to obtain sync committee information")

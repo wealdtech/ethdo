@@ -21,6 +21,7 @@ import (
 	builderdepositdata "github.com/wealdtech/ethdo/cmd/builder/depositdata"
 )
 
+//nolint:exhaustruct_v5
 var builderDepositDataCmd = &cobra.Command{
 	Use:   "depositdata",
 	Short: "Generate deposit data for a builder",

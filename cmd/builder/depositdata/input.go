@@ -45,6 +45,7 @@ type dataIn struct {
 }
 
 func input() (*dataIn, error) {
+	//nolint:exhaustruct_v5
 	data := &dataIn{
 		debug:       viper.GetBool("debug"),
 		raw:         viper.GetBool("raw"),

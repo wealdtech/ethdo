@@ -18,6 +18,8 @@ import (
 )
 
 // builderCmd represents the builder command.
+//
+//nolint:exhaustruct_v5
 var builderCmd = &cobra.Command{
 	Use:   "builder",
 	Short: "Manage Ethereum builders",

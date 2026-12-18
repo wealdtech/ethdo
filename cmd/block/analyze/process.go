@@ -355,7 +355,7 @@ func (c *command) committeeSizesAtSlot(ctx context.Context, slot phase0.Slot) (m
 		return sizes, nil
 	}
 
-	response, err := c.committeesProvider.BeaconCommittees(ctx, &api.BeaconCommitteesOpts{
+	response, err := c.committeesProvider.BeaconCommittees(ctx, &api.BeaconCommitteesOpts{ //nolint:exhaustruct_v5
 		State: fmt.Sprintf("%d", slot),
 	})
 	if err != nil {

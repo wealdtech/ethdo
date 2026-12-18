@@ -18,6 +18,8 @@ import (
 	"testing"
 
 	"github.com/OffchainLabs/go-bitfield"
+	"github.com/attestantio/go-eth2-client/api"
+	apiv1 "github.com/attestantio/go-eth2-client/api/v1"
 	"github.com/attestantio/go-eth2-client/spec"
 	"github.com/attestantio/go-eth2-client/spec/gloas"
 	"github.com/attestantio/go-eth2-client/spec/phase0"
@@ -140,4 +142,139 @@ func TestVotesAcrossCommittees(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, hasVote(votes, 10, third[0]))
 	require.False(t, hasVote(votes, 10, third[2]))
+}
+
+type countingValidatorsProvider struct {
+	validators map[phase0.ValidatorIndex]*apiv1.Validator
+	calls      int
+}
+
+func (p *countingValidatorsProvider) Validators(_ context.Context, _ *api.ValidatorsOpts) (*api.Response[map[phase0.ValidatorIndex]*apiv1.Validator], error) {
+	p.calls++
+
+	return &api.Response[map[phase0.ValidatorIndex]*apiv1.Validator]{Data: p.validators}, nil
+}
+
+func TestCalcCommitteeSizes(t *testing.T) {
+	tests := []struct {
+		name        string
+		active      uint64
+		slotInEpoch uint64
+		sizes       map[phase0.CommitteeIndex]uint64
+	}{
+		{
+			name:        "SingleCommittee",
+			active:      256,
+			slotInEpoch: 3,
+			sizes:       map[phase0.CommitteeIndex]uint64{0: 8},
+		},
+		{
+			name:        "UnevenSplitFirstSlot",
+			active:      100,
+			slotInEpoch: 0,
+			sizes:       map[phase0.CommitteeIndex]uint64{0: 3},
+		},
+		{
+			name:        "UnevenSplitRoundsUp",
+			active:      100,
+			slotInEpoch: 7,
+			sizes:       map[phase0.CommitteeIndex]uint64{0: 4},
+		},
+		{
+			name:        "MultipleCommittees",
+			active:      8192,
+			slotInEpoch: 31,
+			sizes:       map[phase0.CommitteeIndex]uint64{0: 128, 1: 128},
+		},
+		{
+			name:        "CappedCommittees",
+			active:      32 * 128 * 100,
+			slotInEpoch: 0,
+			sizes:       committeesOfSize(64, 200),
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			require.Equal(t, test.sizes, calcCommitteeSizes(test.active, 32, 128, 64, test.slotInEpoch))
+		})
+	}
+
+	// Every active validator must be in exactly one committee in the epoch.
+	for _, active := range []uint64{1, 31, 32, 2000, 10001, 32*128*2 + 5, 1048577} {
+		total := uint64(0)
+		for slot := range uint64(32) {
+			for _, size := range calcCommitteeSizes(active, 32, 128, 64, slot) {
+				total += size
+			}
+		}
+		require.Equal(t, active, total, "active %d", active)
+	}
+}
+
+func committeesOfSize(count uint64, size uint64) map[phase0.CommitteeIndex]uint64 {
+	sizes := make(map[phase0.CommitteeIndex]uint64, count)
+	for i := range count {
+		sizes[phase0.CommitteeIndex(i)] = size
+	}
+
+	return sizes
+}
+
+func TestActiveValidatorsAtEpoch(t *testing.T) {
+	validator := func(activation phase0.Epoch, exit phase0.Epoch) *apiv1.Validator {
+		return &apiv1.Validator{Validator: &phase0.Validator{ActivationEpoch: activation, ExitEpoch: exit}}
+	}
+	farFuture := phase0.Epoch(0xffffffffffffffff)
+	provider := &countingValidatorsProvider{
+		validators: map[phase0.ValidatorIndex]*apiv1.Validator{
+			0: validator(0, farFuture),  // Always active.
+			1: validator(5, farFuture),  // Activated at epoch 5.
+			2: validator(0, 8),          // Exited at epoch 8.
+			3: validator(20, farFuture), // Not yet active.
+		},
+	}
+	c := &command{
+		validatorsProvider: provider,
+		activeValidators:   make(map[phase0.Epoch]uint64),
+	}
+
+	for epoch, expected := range map[phase0.Epoch]uint64{4: 2, 5: 3, 7: 3, 8: 2, 20: 3} {
+		active, err := c.activeValidatorsAtEpoch(context.Background(), epoch)
+		require.NoError(t, err)
+		require.Equal(t, expected, active, "epoch %d", epoch)
+	}
+	require.Equal(t, 1, provider.calls, "validators should be requested once")
+}
+
+// TestProcessParentBlockSkipsOldVotes ensures votes older than the analysis window are not resolved.
+func TestProcessParentBlockSkipsOldVotes(t *testing.T) {
+	attestation := gloasAttestation(5, 0, 2, 0)
+	attestation.Gloas.AggregationBits.SetBitAt(0, true)
+	attestation.Gloas.Data.Source = &phase0.Checkpoint{}
+	attestation.Gloas.Data.Target = &phase0.Checkpoint{}
+	block := &spec.VersionedSignedBeaconBlock{
+		Version: spec.DataVersionGloas,
+		Gloas: &gloas.SignedBeaconBlock{
+			Message: &gloas.BeaconBlock{
+				Slot: 8,
+				Body: &gloas.BeaconBlockBody{Attestations: []*gloas.Attestation{attestation.Gloas}},
+			},
+		},
+	}
+
+	// There is no chain time, so any attempt to resolve committees for the vote would panic.
+	c := &command{
+		priorAttestations: make(map[string]*attestationDataInfo),
+		votes:             make(map[phase0.Slot]map[phase0.CommitteeIndex]bitfield.Bitlist),
+		committeeSizes:    make(map[phase0.Slot]map[phase0.CommitteeIndex]uint64),
+	}
+
+	require.NoError(t, c.processParentBlock(context.Background(), block, 6))
+	require.Empty(t, c.votes)
+
+	// The same vote inside the window is recorded.
+	c.committeeSizes[5] = map[phase0.CommitteeIndex]uint64{0: 2}
+	require.NoError(t, c.processParentBlock(context.Background(), block, 5))
+	require.Contains(t, c.votes, phase0.Slot(5))
 }

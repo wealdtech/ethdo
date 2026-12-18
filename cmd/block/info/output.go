@@ -823,7 +823,7 @@ func outputGloasBlockText(ctx context.Context,
 	}
 	res.WriteString(tmp)
 
-	res.WriteString(fmt.Sprintf("Proposer slashings: %d\n", len(body.ProposerSlashings)))
+	fmt.Fprintf(&res, "Proposer slashings: %d\n", len(body.ProposerSlashings))
 
 	// Voluntary exits.
 	tmp, err = outputBlockVoluntaryExits(ctx, data.eth2Client, data.verbose, body.VoluntaryExits)
@@ -845,7 +845,7 @@ func outputGloasBlockText(ctx context.Context,
 	}
 	res.WriteString(tmp)
 
-	res.WriteString(fmt.Sprintf("Payload attestations: %d\n", len(body.PayloadAttestations)))
+	fmt.Fprintf(&res, "Payload attestations: %d\n", len(body.PayloadAttestations))
 
 	if body.ParentExecutionRequests != nil {
 		tmp, err = outputElectraBlockExecutionRequests(ctx, data.verbose, &electra.ExecutionRequests{
@@ -858,17 +858,17 @@ func outputGloasBlockText(ctx context.Context,
 		}
 		res.WriteString(tmp)
 
-		res.WriteString(fmt.Sprintf("Builder deposit requests: %d\n", len(body.ParentExecutionRequests.BuilderDeposits)))
-		res.WriteString(fmt.Sprintf("Builder exit requests: %d\n", len(body.ParentExecutionRequests.BuilderExits)))
+		fmt.Fprintf(&res, "Builder deposit requests: %d\n", len(body.ParentExecutionRequests.BuilderDeposits))
+		fmt.Fprintf(&res, "Builder exit requests: %d\n", len(body.ParentExecutionRequests.BuilderExits))
 	}
 
 	if body.SignedExecutionPayloadBid != nil && body.SignedExecutionPayloadBid.Message != nil {
 		commitments := body.SignedExecutionPayloadBid.Message.BlobKZGCommitments
-		res.WriteString(fmt.Sprintf("Blobs: %d\n", len(commitments)))
+		fmt.Fprintf(&res, "Blobs: %d\n", len(commitments))
 		if data.verbose {
 			for i, commitment := range commitments {
-				res.WriteString(fmt.Sprintf("%3d:\n", i))
-				res.WriteString(fmt.Sprintf("    KZG commitment: %s\n", commitment.String()))
+				fmt.Fprintf(&res, "%3d:\n", i)
+				fmt.Fprintf(&res, "    KZG commitment: %s\n", commitment.String())
 			}
 		}
 	}
@@ -889,15 +889,15 @@ func outputGloasBlockExecutionPayloadBid(_ context.Context,
 	bid := signedBid.Message
 
 	res := strings.Builder{}
-	res.WriteString(fmt.Sprintf("Execution payload bid builder index: %d\n", bid.BuilderIndex))
-	res.WriteString(fmt.Sprintf("Execution payload bid value: %s\n", string2eth.GWeiToString(uint64(bid.Value), true)))
+	fmt.Fprintf(&res, "Execution payload bid builder index: %d\n", bid.BuilderIndex)
+	fmt.Fprintf(&res, "Execution payload bid value: %s\n", string2eth.GWeiToString(uint64(bid.Value), true))
 	if verbose {
-		res.WriteString(fmt.Sprintf("Execution payload bid block hash: %#x\n", bid.BlockHash))
-		res.WriteString(fmt.Sprintf("Execution payload bid parent block hash: %#x\n", bid.ParentBlockHash))
-		res.WriteString(fmt.Sprintf("Execution payload bid parent block root: %#x\n", bid.ParentBlockRoot))
-		res.WriteString(fmt.Sprintf("Execution payload bid fee recipient: %#x\n", bid.FeeRecipient))
-		res.WriteString(fmt.Sprintf("Execution payload bid gas limit: %d\n", bid.GasLimit))
-		res.WriteString(fmt.Sprintf("Execution payload bid execution payment: %s\n", string2eth.GWeiToString(uint64(bid.ExecutionPayment), true)))
+		fmt.Fprintf(&res, "Execution payload bid block hash: %#x\n", bid.BlockHash)
+		fmt.Fprintf(&res, "Execution payload bid parent block hash: %#x\n", bid.ParentBlockHash)
+		fmt.Fprintf(&res, "Execution payload bid parent block root: %#x\n", bid.ParentBlockRoot)
+		fmt.Fprintf(&res, "Execution payload bid fee recipient: %#x\n", bid.FeeRecipient)
+		fmt.Fprintf(&res, "Execution payload bid gas limit: %d\n", bid.GasLimit)
+		fmt.Fprintf(&res, "Execution payload bid execution payment: %s\n", string2eth.GWeiToString(uint64(bid.ExecutionPayment), true))
 	}
 
 	return res.String(), nil

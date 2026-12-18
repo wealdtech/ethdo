@@ -19,7 +19,6 @@ import (
 
 	"github.com/OffchainLabs/go-bitfield"
 	eth2client "github.com/attestantio/go-eth2-client"
-	apiv1 "github.com/attestantio/go-eth2-client/api/v1"
 	"github.com/attestantio/go-eth2-client/spec/phase0"
 	"github.com/pkg/errors"
 	"github.com/spf13/viper"
@@ -46,7 +45,7 @@ type command struct {
 	chainTime            chaintime.Service
 	blocksProvider       eth2client.SignedBeaconBlockProvider
 	blockHeadersProvider eth2client.BeaconBlockHeadersProvider
-	validatorsProvider   eth2client.ValidatorsProvider
+	committeesProvider   eth2client.BeaconCommitteesProvider
 
 	// Constants.
 	timelySourceWeight uint64
@@ -55,9 +54,6 @@ type command struct {
 	syncRewardWeight   uint64
 	proposerWeight     uint64
 	weightDenominator  uint64
-	// Committee constants.
-	targetCommitteeSize  uint64
-	maxCommitteesPerSlot uint64
 
 	// Processing.
 	priorAttestations map[string]*attestationDataInfo
@@ -71,10 +67,6 @@ type command struct {
 	votes map[phase0.Slot]map[phase0.CommitteeIndex]bitfield.Bitlist
 	// Committee sizes provides the number of validators in each committee at given slots.
 	committeeSizes map[phase0.Slot]map[phase0.CommitteeIndex]uint64
-	// Active validators provides the number of active validators at given epochs.
-	activeValidators map[phase0.Epoch]uint64
-	// Validators provides the validators from the head state, used to calculate active validators.
-	validators map[phase0.ValidatorIndex]*apiv1.Validator
 
 	// Results.
 	analysis *blockAnalysis
@@ -126,7 +118,6 @@ func newCommand(_ context.Context) (*command, error) {
 		targetRoots:       make(map[phase0.Slot]phase0.Root),
 		votes:             make(map[phase0.Slot]map[phase0.CommitteeIndex]bitfield.Bitlist),
 		committeeSizes:    make(map[phase0.Slot]map[phase0.CommitteeIndex]uint64),
-		activeValidators:  make(map[phase0.Epoch]uint64),
 	}
 
 	// Timeout.

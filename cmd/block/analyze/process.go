@@ -359,68 +359,35 @@ func (c *command) votePositions(ctx context.Context, attestation *spec.Versioned
 }
 
 // committeeSizesAtSlot provides the size of each committee at the given slot.
-// Committee sizes are calculated as per the spec from the number of active validators in the slot's epoch.
 func (c *command) committeeSizesAtSlot(ctx context.Context, slot phase0.Slot) (map[phase0.CommitteeIndex]uint64, error) {
 	if sizes, exists := c.committeeSizes[slot]; exists {
 		return sizes, nil
 	}
 
+	// Obtain the committees from the head state, which every node holds, rather than from the
+	// state at the slot, which nodes may have pruned.  The epoch parameter provides the committees
+	// for past epochs.
 	epoch := c.chainTime.SlotToEpoch(slot)
-	active, err := c.activeValidatorsAtEpoch(ctx, epoch)
+	response, err := c.committeesProvider.BeaconCommittees(ctx, &api.BeaconCommitteesOpts{ //nolint:exhaustruct_v5
+		State: "head",
+		Epoch: &epoch,
+	})
 	if err != nil {
-		return nil, err
+		return nil, errors.Wrap(err, "failed to obtain beacon committees")
 	}
-	sizes := calcCommitteeSizes(active, c.chainTime.SlotsPerEpoch(), c.targetCommitteeSize, c.maxCommitteesPerSlot, uint64(slot)%c.chainTime.SlotsPerEpoch())
-	c.committeeSizes[slot] = sizes
-
-	return sizes, nil
-}
-
-// calcCommitteeSizes calculates the size of each committee in a slot given the number of active validators in the epoch.
-func calcCommitteeSizes(active uint64,
-	slotsPerEpoch uint64,
-	targetCommitteeSize uint64,
-	maxCommitteesPerSlot uint64,
-	slotInEpoch uint64,
-) map[phase0.CommitteeIndex]uint64 {
-	committeesPerSlot := max(1, min(maxCommitteesPerSlot, active/slotsPerEpoch/targetCommitteeSize))
-	committeesPerEpoch := committeesPerSlot * slotsPerEpoch
-
-	sizes := make(map[phase0.CommitteeIndex]uint64, committeesPerSlot)
-	for index := range committeesPerSlot {
-		position := slotInEpoch*committeesPerSlot + index
-		sizes[phase0.CommitteeIndex(index)] = active*(position+1)/committeesPerEpoch - active*position/committeesPerEpoch
-	}
-
-	return sizes
-}
-
-// activeValidatorsAtEpoch provides the number of validators that were active at the given epoch.
-// This uses the head state, as activation and exit epochs of past epochs do not change.
-func (c *command) activeValidatorsAtEpoch(ctx context.Context, epoch phase0.Epoch) (uint64, error) {
-	if active, exists := c.activeValidators[epoch]; exists {
-		return active, nil
-	}
-
-	if c.validators == nil {
-		response, err := c.validatorsProvider.Validators(ctx, &api.ValidatorsOpts{ //nolint:exhaustruct_v5
-			State: "head",
-		})
-		if err != nil {
-			return 0, errors.Wrap(err, "failed to obtain validators")
+	// The response covers every slot in the epoch, so keep all of it.
+	for _, committee := range response.Data {
+		if _, exists := c.committeeSizes[committee.Slot]; !exists {
+			c.committeeSizes[committee.Slot] = make(map[phase0.CommitteeIndex]uint64)
 		}
-		c.validators = response.Data
+		c.committeeSizes[committee.Slot][committee.Index] = uint64(len(committee.Validators))
+	}
+	if _, exists := c.committeeSizes[slot]; !exists {
+		// Avoid requesting the same data again.
+		c.committeeSizes[slot] = make(map[phase0.CommitteeIndex]uint64)
 	}
 
-	active := uint64(0)
-	for _, validator := range c.validators {
-		if validator.Validator.ActivationEpoch <= epoch && epoch < validator.Validator.ExitEpoch {
-			active++
-		}
-	}
-	c.activeValidators[epoch] = active
-
-	return active, nil
+	return c.committeeSizes[slot], nil
 }
 
 func hasVote(votes map[phase0.Slot]map[phase0.CommitteeIndex]bitfield.Bitlist, slot phase0.Slot, position votePosition) bool {
@@ -475,9 +442,9 @@ func (c *command) setup(ctx context.Context) error {
 		return errors.New("connection does not provide beacon block header information")
 	}
 
-	c.validatorsProvider, isProvider = c.eth2Client.(eth2client.ValidatorsProvider)
+	c.committeesProvider, isProvider = c.eth2Client.(eth2client.BeaconCommitteesProvider)
 	if !isProvider {
-		return errors.New("connection does not provide validator information")
+		return errors.New("connection does not provide beacon committee information")
 	}
 
 	specProvider, isProvider := c.eth2Client.(eth2client.SpecProvider)
@@ -549,15 +516,6 @@ func (c *command) setup(ctx context.Context) error {
 	c.weightDenominator, ok = tmp.(uint64)
 	if !ok {
 		return errors.New("WEIGHT_DENOMINATOR of unexpected type")
-	}
-
-	c.targetCommitteeSize, ok = specResponse.Data["TARGET_COMMITTEE_SIZE"].(uint64)
-	if !ok {
-		return errors.New("TARGET_COMMITTEE_SIZE missing or of unexpected type")
-	}
-	c.maxCommitteesPerSlot, ok = specResponse.Data["MAX_COMMITTEES_PER_SLOT"].(uint64)
-	if !ok {
-		return errors.New("MAX_COMMITTEES_PER_SLOT missing or of unexpected type")
 	}
 	return nil
 }

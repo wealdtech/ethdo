@@ -24,7 +24,19 @@ import (
 	"github.com/attestantio/go-eth2-client/spec/gloas"
 	"github.com/attestantio/go-eth2-client/spec/phase0"
 	"github.com/stretchr/testify/require"
+	"github.com/wealdtech/ethdo/services/chaintime"
 )
+
+// epochChainTime provides just the slot to epoch conversion.
+type epochChainTime struct {
+	chaintime.Service
+
+	slotsPerEpoch uint64
+}
+
+func (s *epochChainTime) SlotToEpoch(slot phase0.Slot) phase0.Epoch {
+	return phase0.Epoch(uint64(slot) / s.slotsPerEpoch)
+}
 
 func gloasAttestation(slot phase0.Slot, dataIndex phase0.CommitteeIndex, aggregationBits uint64, committees ...uint64) *spec.VersionedAttestation {
 	committeeBits := bitfield.NewBitvector64()
@@ -144,107 +156,55 @@ func TestVotesAcrossCommittees(t *testing.T) {
 	require.False(t, hasVote(votes, 10, third[2]))
 }
 
-type countingValidatorsProvider struct {
-	validators map[phase0.ValidatorIndex]*apiv1.Validator
+type countingCommitteesProvider struct {
+	committees []*apiv1.BeaconCommittee
 	calls      int
+	opts       []*api.BeaconCommitteesOpts
 }
 
-func (p *countingValidatorsProvider) Validators(_ context.Context, _ *api.ValidatorsOpts) (*api.Response[map[phase0.ValidatorIndex]*apiv1.Validator], error) {
+func (p *countingCommitteesProvider) BeaconCommittees(_ context.Context, opts *api.BeaconCommitteesOpts) (*api.Response[[]*apiv1.BeaconCommittee], error) {
 	p.calls++
+	p.opts = append(p.opts, opts)
 
-	return &api.Response[map[phase0.ValidatorIndex]*apiv1.Validator]{Data: p.validators}, nil
+	return &api.Response[[]*apiv1.BeaconCommittee]{Data: p.committees}, nil
 }
 
-func TestCalcCommitteeSizes(t *testing.T) {
-	tests := []struct {
-		name        string
-		active      uint64
-		slotInEpoch uint64
-		sizes       map[phase0.CommitteeIndex]uint64
-	}{
-		{
-			name:        "SingleCommittee",
-			active:      256,
-			slotInEpoch: 3,
-			sizes:       map[phase0.CommitteeIndex]uint64{0: 8},
-		},
-		{
-			name:        "UnevenSplitFirstSlot",
-			active:      100,
-			slotInEpoch: 0,
-			sizes:       map[phase0.CommitteeIndex]uint64{0: 3},
-		},
-		{
-			name:        "UnevenSplitRoundsUp",
-			active:      100,
-			slotInEpoch: 7,
-			sizes:       map[phase0.CommitteeIndex]uint64{0: 4},
-		},
-		{
-			name:        "MultipleCommittees",
-			active:      8192,
-			slotInEpoch: 31,
-			sizes:       map[phase0.CommitteeIndex]uint64{0: 128, 1: 128},
-		},
-		{
-			name:        "CappedCommittees",
-			active:      32 * 128 * 100,
-			slotInEpoch: 0,
-			sizes:       committeesOfSize(64, 200),
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			require.Equal(t, test.sizes, calcCommitteeSizes(test.active, 32, 128, 64, test.slotInEpoch))
-		})
-	}
-
-	// Every active validator must be in exactly one committee in the epoch.
-	for _, active := range []uint64{1, 31, 32, 2000, 10001, 32*128*2 + 5, 1048577} {
-		total := uint64(0)
-		for slot := range uint64(32) {
-			for _, size := range calcCommitteeSizes(active, 32, 128, 64, slot) {
-				total += size
-			}
-		}
-		require.Equal(t, active, total, "active %d", active)
-	}
-}
-
-func committeesOfSize(count uint64, size uint64) map[phase0.CommitteeIndex]uint64 {
-	sizes := make(map[phase0.CommitteeIndex]uint64, count)
-	for i := range count {
-		sizes[phase0.CommitteeIndex(i)] = size
-	}
-
-	return sizes
-}
-
-func TestActiveValidatorsAtEpoch(t *testing.T) {
-	validator := func(activation phase0.Epoch, exit phase0.Epoch) *apiv1.Validator {
-		return &apiv1.Validator{Validator: &phase0.Validator{ActivationEpoch: activation, ExitEpoch: exit}}
-	}
-	farFuture := phase0.Epoch(0xffffffffffffffff)
-	provider := &countingValidatorsProvider{
-		validators: map[phase0.ValidatorIndex]*apiv1.Validator{
-			0: validator(0, farFuture),  // Always active.
-			1: validator(5, farFuture),  // Activated at epoch 5.
-			2: validator(0, 8),          // Exited at epoch 8.
-			3: validator(20, farFuture), // Not yet active.
+// TestCommitteeSizesCachedForEpoch ensures a single committees response serves every slot it covers.
+func TestCommitteeSizesCachedForEpoch(t *testing.T) {
+	provider := &countingCommitteesProvider{
+		committees: []*apiv1.BeaconCommittee{
+			{Slot: 10, Index: 0, Validators: []phase0.ValidatorIndex{1, 2}},
+			{Slot: 11, Index: 0, Validators: []phase0.ValidatorIndex{3, 4, 5}},
 		},
 	}
 	c := &command{
-		validatorsProvider: provider,
-		activeValidators:   make(map[phase0.Epoch]uint64),
+		committeesProvider: provider,
+		chainTime:          &epochChainTime{slotsPerEpoch: 32},
+		committeeSizes:     make(map[phase0.Slot]map[phase0.CommitteeIndex]uint64),
 	}
 
-	for epoch, expected := range map[phase0.Epoch]uint64{4: 2, 5: 3, 7: 3, 8: 2, 20: 3} {
-		active, err := c.activeValidatorsAtEpoch(context.Background(), epoch)
-		require.NoError(t, err)
-		require.Equal(t, expected, active, "epoch %d", epoch)
-	}
-	require.Equal(t, 1, provider.calls, "validators should be requested once")
+	sizes, err := c.committeeSizesAtSlot(context.Background(), 10)
+	require.NoError(t, err)
+	require.Equal(t, map[phase0.CommitteeIndex]uint64{0: 2}, sizes)
+
+	sizes, err = c.committeeSizesAtSlot(context.Background(), 11)
+	require.NoError(t, err)
+	require.Equal(t, map[phase0.CommitteeIndex]uint64{0: 3}, sizes)
+	require.Equal(t, 1, provider.calls)
+
+	// The committees are requested from the head state, for the epoch of the slot, as the state at
+	// the slot may have been pruned by the node.
+	require.Equal(t, "head", provider.opts[0].State)
+	require.NotNil(t, provider.opts[0].Epoch)
+	require.Equal(t, phase0.Epoch(0), *provider.opts[0].Epoch)
+
+	// A slot with no committees is remembered rather than requested again.
+	sizes, err = c.committeeSizesAtSlot(context.Background(), 12)
+	require.NoError(t, err)
+	require.Empty(t, sizes)
+	_, err = c.committeeSizesAtSlot(context.Background(), 12)
+	require.NoError(t, err)
+	require.Equal(t, 2, provider.calls)
 }
 
 // TestProcessParentBlockSkipsOldVotes ensures votes older than the analysis window are not resolved.

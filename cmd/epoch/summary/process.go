@@ -532,7 +532,11 @@ func (c *command) processBlobs(ctx context.Context) error {
 		case spec.DataVersionFulu:
 			c.summary.Blobs += len(block.Fulu.Message.Body.BlobKZGCommitments)
 		case spec.DataVersionGloas:
-			c.summary.Blobs += len(block.Gloas.Message.Body.SignedExecutionPayloadBid.Message.BlobKZGCommitments)
+			commitments, err := block.BlobKZGCommitments()
+			if err != nil {
+				return errors.Wrap(err, fmt.Sprintf("failed to obtain blob KZG commitments for slot %d", proposal.Slot))
+			}
+			c.summary.Blobs += len(commitments)
 		default:
 			return fmt.Errorf("unhandled block version %v", block.Version)
 		}

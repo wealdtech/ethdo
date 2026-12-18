@@ -188,7 +188,16 @@ func outputElectraBlockAttestations(ctx context.Context, eth2Client eth2client.S
 				res.WriteString(fmt.Sprintf("    Committee indices: %d\n", committeeIndices))
 				res.WriteString(fmt.Sprintf("    Attesters: %d/%d\n", att.AggregationBits.Count(), att.AggregationBits.Len()))
 				res.WriteString(fmt.Sprintf("    Aggregation bits: %s\n", bitlistToString(att.AggregationBits)))
-				if _, exists := committees[att.Data.Index]; exists {
+				// Attestation data index is not a committee index from Electra onwards, so use the committee bits.
+				committeesAvailable := len(committeeIndices) > 0
+				for _, committeeIndex := range committeeIndices {
+					if _, exists := committees[committeeIndex]; !exists {
+						committeesAvailable = false
+
+						break
+					}
+				}
+				if committeesAvailable {
 					res.WriteString(fmt.Sprintf("    Attesting indices: %s\n", attestingIndices(att.AggregationBits, committees, att.CommitteeBits.BitIndices())))
 				}
 				res.WriteString(fmt.Sprintf("    Slot: %d\n", att.Data.Slot))

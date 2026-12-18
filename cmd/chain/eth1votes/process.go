@@ -103,6 +103,9 @@ func (c *command) process(ctx context.Context) error {
 	case spec.DataVersionFulu:
 		c.incumbent = state.Fulu.ETH1Data
 		c.eth1DataVotes = state.Fulu.ETH1DataVotes
+	case spec.DataVersionGloas:
+		c.incumbent = state.Gloas.ETH1Data
+		c.eth1DataVotes = state.Gloas.ETH1DataVotes
 	default:
 		return fmt.Errorf("unhandled beacon state version %v", state.Version)
 	}

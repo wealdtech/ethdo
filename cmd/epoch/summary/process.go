@@ -531,6 +531,8 @@ func (c *command) processBlobs(ctx context.Context) error {
 			c.summary.Blobs += len(block.Electra.Message.Body.BlobKZGCommitments)
 		case spec.DataVersionFulu:
 			c.summary.Blobs += len(block.Fulu.Message.Body.BlobKZGCommitments)
+		case spec.DataVersionGloas:
+			c.summary.Blobs += len(block.Gloas.Message.Body.SignedExecutionPayloadBid.Message.BlobKZGCommitments)
 		default:
 			return fmt.Errorf("unhandled block version %v", block.Version)
 		}

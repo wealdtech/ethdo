@@ -32,6 +32,7 @@ import (
 	"github.com/attestantio/go-eth2-client/spec/capella"
 	"github.com/attestantio/go-eth2-client/spec/deneb"
 	"github.com/attestantio/go-eth2-client/spec/electra"
+	"github.com/attestantio/go-eth2-client/spec/gloas"
 	"github.com/attestantio/go-eth2-client/spec/phase0"
 	"github.com/pkg/errors"
 	standardchaintime "github.com/wealdtech/ethdo/services/chaintime/standard"
@@ -92,6 +93,8 @@ func process(ctx context.Context, data *dataIn) (*dataOut, error) {
 		err = processElectraBlock(ctx, data, block)
 	case spec.DataVersionFulu:
 		err = processFuluBlock(ctx, data, block)
+	case spec.DataVersionGloas:
+		err = processGloasBlock(ctx, data, block)
 	default:
 		return nil, errors.New("unknown block version")
 	}
@@ -246,6 +249,18 @@ func processFuluBlock(ctx context.Context,
 	return nil
 }
 
+func processGloasBlock(ctx context.Context,
+	data *dataIn,
+	block *spec.VersionedSignedBeaconBlock,
+) error {
+	// Blob sidecars are not available from Gloas onwards; commitments are in the execution payload bid.
+	if err := outputGloasBlock(ctx, data.jsonOutput, data.sszOutput, block.Gloas); err != nil {
+		return errors.Wrap(err, "failed to output block")
+	}
+
+	return nil
+}
+
 func headEventHandler(ctx context.Context, headEvent *apiv1.HeadEvent) {
 	blockID := fmt.Sprintf("%#x", headEvent.Block[:])
 	blockResponse, err := results.eth2Client.(eth2client.SignedBeaconBlockProvider).SignedBeaconBlock(ctx, &api.SignedBeaconBlockOpts{
@@ -334,6 +349,8 @@ func headEventHandler(ctx context.Context, headEvent *apiv1.HeadEvent) {
 			blobSidecars = blobSidecarsResponse.Data
 		}
 		err = outputFuluBlock(context.Background(), jsonOutput, sszOutput, block.Fulu, blobSidecars)
+	case spec.DataVersionGloas:
+		err = outputGloasBlock(context.Background(), jsonOutput, sszOutput, block.Gloas)
 	default:
 		err = errors.New("unknown block version")
 	}
@@ -516,6 +533,34 @@ func outputFuluBlock(ctx context.Context,
 		fmt.Printf("%x\n", data)
 	default:
 		data, err := outputElectraBlockText(ctx, results, signedBlock, blobs)
+		if err != nil {
+			return errors.Wrap(err, "failed to generate text")
+		}
+		fmt.Print(data)
+	}
+	return nil
+}
+
+func outputGloasBlock(ctx context.Context,
+	jsonOutput bool,
+	sszOutput bool,
+	signedBlock *gloas.SignedBeaconBlock,
+) error {
+	switch {
+	case jsonOutput:
+		data, err := json.Marshal(signedBlock)
+		if err != nil {
+			return errors.Wrap(err, "failed to generate JSON")
+		}
+		fmt.Printf("%s\n", string(data))
+	case sszOutput:
+		data, err := signedBlock.MarshalSSZ()
+		if err != nil {
+			return errors.Wrap(err, "failed to generate SSZ")
+		}
+		fmt.Printf("%x\n", data)
+	default:
+		data, err := outputGloasBlockText(ctx, results, signedBlock)
 		if err != nil {
 			return errors.Wrap(err, "failed to generate text")
 		}

@@ -17,10 +17,10 @@ import (
 	"context"
 	"time"
 
+	"github.com/OffchainLabs/go-bitfield"
 	eth2client "github.com/attestantio/go-eth2-client"
 	"github.com/attestantio/go-eth2-client/spec/phase0"
 	"github.com/pkg/errors"
-	"github.com/prysmaticlabs/go-bitfield"
 	"github.com/spf13/viper"
 	"github.com/wealdtech/ethdo/services/chaintime"
 )
@@ -45,6 +45,7 @@ type command struct {
 	chainTime            chaintime.Service
 	blocksProvider       eth2client.SignedBeaconBlockProvider
 	blockHeadersProvider eth2client.BeaconBlockHeadersProvider
+	committeesProvider   eth2client.BeaconCommitteesProvider
 
 	// Constants.
 	timelySourceWeight uint64
@@ -64,6 +65,8 @@ type command struct {
 	// Block info.
 	// Map is slot -> committee index -> validator committee index -> votes.
 	votes map[phase0.Slot]map[phase0.CommitteeIndex]bitfield.Bitlist
+	// Committee sizes provides the number of validators in each committee at given slots.
+	committeeSizes map[phase0.Slot]map[phase0.CommitteeIndex]uint64
 
 	// Results.
 	analysis *blockAnalysis
@@ -114,6 +117,7 @@ func newCommand(_ context.Context) (*command, error) {
 		headRoots:         make(map[phase0.Slot]phase0.Root),
 		targetRoots:       make(map[phase0.Slot]phase0.Root),
 		votes:             make(map[phase0.Slot]map[phase0.CommitteeIndex]bitfield.Bitlist),
+		committeeSizes:    make(map[phase0.Slot]map[phase0.CommitteeIndex]uint64),
 	}
 
 	// Timeout.

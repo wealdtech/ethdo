@@ -26,6 +26,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/OffchainLabs/go-bitfield"
 	eth2client "github.com/attestantio/go-eth2-client"
 	"github.com/attestantio/go-eth2-client/api"
 	"github.com/attestantio/go-eth2-client/spec/altair"
@@ -33,9 +34,9 @@ import (
 	"github.com/attestantio/go-eth2-client/spec/capella"
 	"github.com/attestantio/go-eth2-client/spec/deneb"
 	"github.com/attestantio/go-eth2-client/spec/electra"
+	"github.com/attestantio/go-eth2-client/spec/gloas"
 	"github.com/attestantio/go-eth2-client/spec/phase0"
 	"github.com/pkg/errors"
-	"github.com/prysmaticlabs/go-bitfield"
 	"github.com/wealdtech/go-string2eth"
 )
 
@@ -187,7 +188,16 @@ func outputElectraBlockAttestations(ctx context.Context, eth2Client eth2client.S
 				res.WriteString(fmt.Sprintf("    Committee indices: %d\n", committeeIndices))
 				res.WriteString(fmt.Sprintf("    Attesters: %d/%d\n", att.AggregationBits.Count(), att.AggregationBits.Len()))
 				res.WriteString(fmt.Sprintf("    Aggregation bits: %s\n", bitlistToString(att.AggregationBits)))
-				if _, exists := committees[att.Data.Index]; exists {
+				// Attestation data index is not a committee index from Electra onwards, so use the committee bits.
+				committeesAvailable := len(committeeIndices) > 0
+				for _, committeeIndex := range committeeIndices {
+					if _, exists := committees[committeeIndex]; !exists {
+						committeesAvailable = false
+
+						break
+					}
+				}
+				if committeesAvailable {
 					res.WriteString(fmt.Sprintf("    Attesting indices: %s\n", attestingIndices(att.AggregationBits, committees, att.CommitteeBits.BitIndices())))
 				}
 				res.WriteString(fmt.Sprintf("    Slot: %d\n", att.Data.Slot))
@@ -722,6 +732,182 @@ func outputElectraBlockText(ctx context.Context,
 		return "", err
 	}
 	res.WriteString(tmp)
+
+	return res.String(), nil
+}
+
+func outputGloasBlockText(ctx context.Context,
+	data *dataOut,
+	signedBlock *gloas.SignedBeaconBlock,
+) (
+	string,
+	error,
+) {
+	if signedBlock == nil {
+		return "", errors.New("no block supplied")
+	}
+
+	body := signedBlock.Message.Body
+
+	res := strings.Builder{}
+
+	// General info.
+	blockRoot, err := signedBlock.Message.HashTreeRoot()
+	if err != nil {
+		return "", errors.Wrap(err, "failed to obtain block root")
+	}
+	bodyRoot, err := signedBlock.Message.Body.HashTreeRoot()
+	if err != nil {
+		return "", errors.Wrap(err, "failed to generate body root")
+	}
+
+	tmp, err := outputBlockGeneral(ctx,
+		data.verbose,
+		signedBlock.Message.Slot,
+		signedBlock.Message.ProposerIndex,
+		blockRoot,
+		bodyRoot,
+		signedBlock.Message.ParentRoot,
+		signedBlock.Message.StateRoot,
+		signedBlock.Message.Body.Graffiti[:],
+		data.genesisTime,
+		data.slotDuration,
+		data.slotsPerEpoch)
+	if err != nil {
+		return "", err
+	}
+	res.WriteString(tmp)
+
+	// Eth1 data.
+	if data.verbose {
+		tmp, err := outputBlockETH1Data(ctx, body.ETH1Data)
+		if err != nil {
+			return "", err
+		}
+		res.WriteString(tmp)
+	}
+
+	// Sync aggregate.
+	tmp, err = outputBlockSyncAggregate(ctx, data.eth2Client, data.verbose, body.SyncAggregate, phase0.Epoch(uint64(signedBlock.Message.Slot)/data.slotsPerEpoch))
+	if err != nil {
+		return "", err
+	}
+	res.WriteString(tmp)
+
+	// Attestations.  Gloas attestations have the same layout as Electra ones.
+	attestations := make([]*electra.Attestation, len(body.Attestations))
+	for i, att := range body.Attestations {
+		attestations[i] = &electra.Attestation{
+			AggregationBits: att.AggregationBits,
+			Data:            att.Data,
+			Signature:       att.Signature,
+			CommitteeBits:   att.CommitteeBits,
+		}
+	}
+	tmp, err = outputElectraBlockAttestations(ctx, data.eth2Client, data.verbose, attestations)
+	if err != nil {
+		return "", err
+	}
+	res.WriteString(tmp)
+
+	// Attester slashings.
+	attesterSlashings := make([]*electra.AttesterSlashing, len(body.AttesterSlashings))
+	for i, slashing := range body.AttesterSlashings {
+		attesterSlashings[i] = &electra.AttesterSlashing{
+			Attestation1: &electra.IndexedAttestation{
+				AttestingIndices: slashing.Attestation1.AttestingIndices,
+				Data:             slashing.Attestation1.Data,
+				Signature:        slashing.Attestation1.Signature,
+			},
+			Attestation2: &electra.IndexedAttestation{
+				AttestingIndices: slashing.Attestation2.AttestingIndices,
+				Data:             slashing.Attestation2.Data,
+				Signature:        slashing.Attestation2.Signature,
+			},
+		}
+	}
+	tmp, err = outputElectraBlockAttesterSlashings(ctx, data.eth2Client, data.verbose, attesterSlashings)
+	if err != nil {
+		return "", err
+	}
+	res.WriteString(tmp)
+
+	fmt.Fprintf(&res, "Proposer slashings: %d\n", len(body.ProposerSlashings))
+
+	// Voluntary exits.
+	tmp, err = outputBlockVoluntaryExits(ctx, data.eth2Client, data.verbose, body.VoluntaryExits)
+	if err != nil {
+		return "", err
+	}
+	res.WriteString(tmp)
+
+	tmp, err = outputBlockBLSToExecutionChanges(ctx, data.eth2Client, data.verbose, body.BLSToExecutionChanges)
+	if err != nil {
+		return "", err
+	}
+	res.WriteString(tmp)
+
+	// Execution payload bid (the payload itself is delivered separately in Gloas).
+	tmp, err = outputGloasBlockExecutionPayloadBid(ctx, data.verbose, body.SignedExecutionPayloadBid)
+	if err != nil {
+		return "", err
+	}
+	res.WriteString(tmp)
+
+	fmt.Fprintf(&res, "Payload attestations: %d\n", len(body.PayloadAttestations))
+
+	if body.ParentExecutionRequests != nil {
+		tmp, err = outputElectraBlockExecutionRequests(ctx, data.verbose, &electra.ExecutionRequests{
+			Deposits:       body.ParentExecutionRequests.Deposits,
+			Withdrawals:    body.ParentExecutionRequests.Withdrawals,
+			Consolidations: body.ParentExecutionRequests.Consolidations,
+		})
+		if err != nil {
+			return "", err
+		}
+		res.WriteString(tmp)
+
+		fmt.Fprintf(&res, "Builder deposit requests: %d\n", len(body.ParentExecutionRequests.BuilderDeposits))
+		fmt.Fprintf(&res, "Builder exit requests: %d\n", len(body.ParentExecutionRequests.BuilderExits))
+	}
+
+	if body.SignedExecutionPayloadBid != nil && body.SignedExecutionPayloadBid.Message != nil {
+		commitments := body.SignedExecutionPayloadBid.Message.BlobKZGCommitments
+		fmt.Fprintf(&res, "Blobs: %d\n", len(commitments))
+		if data.verbose {
+			for i, commitment := range commitments {
+				fmt.Fprintf(&res, "%3d:\n", i)
+				fmt.Fprintf(&res, "    KZG commitment: %s\n", commitment.String())
+			}
+		}
+	}
+
+	return res.String(), nil
+}
+
+func outputGloasBlockExecutionPayloadBid(_ context.Context,
+	verbose bool,
+	signedBid *gloas.SignedExecutionPayloadBid,
+) (
+	string,
+	error,
+) {
+	if signedBid == nil || signedBid.Message == nil {
+		return "", nil
+	}
+	bid := signedBid.Message
+
+	res := strings.Builder{}
+	fmt.Fprintf(&res, "Execution payload bid builder index: %d\n", bid.BuilderIndex)
+	fmt.Fprintf(&res, "Execution payload bid value: %s\n", string2eth.GWeiToString(uint64(bid.Value), true))
+	if verbose {
+		fmt.Fprintf(&res, "Execution payload bid block hash: %#x\n", bid.BlockHash)
+		fmt.Fprintf(&res, "Execution payload bid parent block hash: %#x\n", bid.ParentBlockHash)
+		fmt.Fprintf(&res, "Execution payload bid parent block root: %#x\n", bid.ParentBlockRoot)
+		fmt.Fprintf(&res, "Execution payload bid fee recipient: %#x\n", bid.FeeRecipient)
+		fmt.Fprintf(&res, "Execution payload bid gas limit: %d\n", bid.GasLimit)
+		fmt.Fprintf(&res, "Execution payload bid execution payment: %s\n", string2eth.GWeiToString(uint64(bid.ExecutionPayment), true))
+	}
 
 	return res.String(), nil
 }

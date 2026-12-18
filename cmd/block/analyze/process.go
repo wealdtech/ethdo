@@ -19,12 +19,12 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/OffchainLabs/go-bitfield"
 	eth2client "github.com/attestantio/go-eth2-client"
 	"github.com/attestantio/go-eth2-client/api"
 	"github.com/attestantio/go-eth2-client/spec"
 	"github.com/attestantio/go-eth2-client/spec/phase0"
 	"github.com/pkg/errors"
-	"github.com/prysmaticlabs/go-bitfield"
 	standardchaintime "github.com/wealdtech/ethdo/services/chaintime/standard"
 	"github.com/wealdtech/ethdo/util"
 )
@@ -46,6 +46,11 @@ func (c *command) process(ctx context.Context) error {
 		return errors.Wrap(err, "failed to obtain beacon block")
 	}
 	block := blockResponse.Data
+
+	if c.quiet {
+		// Quiet mode only reports if the block is present.
+		return nil
+	}
 
 	slot, err := block.Slot()
 	if err != nil {
@@ -130,30 +135,26 @@ func (c *command) analyzeAttestations(ctx context.Context, block *spec.Versioned
 			if err != nil {
 				return err
 			}
-			_, exists := blockVotes[attestationData.Slot]
-			if !exists {
-				blockVotes[attestationData.Slot] = make(map[phase0.CommitteeIndex]bitfield.Bitlist)
-			}
-			_, exists = blockVotes[attestationData.Slot][attestationData.Index]
-			if !exists {
-				blockVotes[attestationData.Slot][attestationData.Index] = bitfield.NewBitlist(aggregationBits.Len())
+			positions, err := c.votePositions(ctx, attestation)
+			if err != nil {
+				return err
 			}
 
 			// Count new votes.
-			analysis.PossibleVotes = int(aggregationBits.Len())
-			for j := range aggregationBits.Len() {
-				if aggregationBits.BitAt(j) {
+			analysis.PossibleVotes = len(positions)
+			for j, position := range positions {
+				if aggregationBits.BitAt(uint64(j)) {
 					analysis.Votes++
-					if blockVotes[attestationData.Slot][attestationData.Index].BitAt(j) {
+					if hasVote(blockVotes, attestationData.Slot, position) {
 						// Already attested to in this block; skip.
 						continue
 					}
-					if c.votes[attestationData.Slot][attestationData.Index].BitAt(j) {
+					if hasVote(c.votes, attestationData.Slot, position) {
 						// Already attested to in a previous block; skip.
 						continue
 					}
 					analysis.NewVotes++
-					blockVotes[attestationData.Slot][attestationData.Index].SetBitAt(j, true)
+					setVote(blockVotes, attestationData.Slot, position)
 				}
 			}
 			// Calculate head correct.
@@ -242,14 +243,14 @@ func (c *command) fetchParents(ctx context.Context, block *spec.VersionedSignedB
 		return nil
 	}
 
-	if err := c.processParentBlock(ctx, parentBlock); err != nil {
+	if err := c.processParentBlock(ctx, parentBlock, minSlot); err != nil {
 		return err
 	}
 
 	return c.fetchParents(ctx, parentBlock, minSlot)
 }
 
-func (c *command) processParentBlock(_ context.Context, block *spec.VersionedSignedBeaconBlock) error {
+func (c *command) processParentBlock(ctx context.Context, block *spec.VersionedSignedBeaconBlock, minSlot phase0.Slot) error {
 	attestations, err := block.Attestations()
 	if err != nil {
 		return err
@@ -276,27 +277,136 @@ func (c *command) processParentBlock(_ context.Context, block *spec.VersionedSig
 		if err != nil {
 			return errors.Wrap(err, "failed to obtain attestation data")
 		}
+		if attestationData.Slot < minSlot {
+			// Votes older than the analysis window cannot affect the result.
+			continue
+		}
 		aggregationBits, err := attestation.AggregationBits()
 		if err != nil {
 			return errors.Wrap(err, "failed to obtain attestation aggregation bits")
 		}
 
-		_, exists := c.votes[attestationData.Slot]
-		if !exists {
-			c.votes[attestationData.Slot] = make(map[phase0.CommitteeIndex]bitfield.Bitlist)
+		positions, err := c.votePositions(ctx, attestation)
+		if err != nil {
+			return err
 		}
-		_, exists = c.votes[attestationData.Slot][attestationData.Index]
-		if !exists {
-			c.votes[attestationData.Slot][attestationData.Index] = bitfield.NewBitlist(aggregationBits.Len())
-		}
-		for j := range aggregationBits.Len() {
-			if aggregationBits.BitAt(j) {
-				c.votes[attestationData.Slot][attestationData.Index].SetBitAt(j, true)
+		for j, position := range positions {
+			if aggregationBits.BitAt(uint64(j)) {
+				setVote(c.votes, attestationData.Slot, position)
 			}
 		}
 	}
 
 	return nil
+}
+
+// votePosition is the position of a single vote within its committee.
+type votePosition struct {
+	committee     phase0.CommitteeIndex
+	offset        uint64
+	committeeSize uint64
+}
+
+// votePositions provides the committee and offset within that committee for each bit of the
+// attestation's aggregation bits.
+func (c *command) votePositions(ctx context.Context, attestation *spec.VersionedAttestation) ([]votePosition, error) {
+	attestationData, err := attestation.Data()
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to obtain attestation data")
+	}
+	aggregationBits, err := attestation.AggregationBits()
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to obtain attestation aggregation bits")
+	}
+	bits := aggregationBits.Len()
+
+	if attestation.Version < spec.DataVersionElectra {
+		// The aggregation bits cover the single committee in the attestation data.
+		positions := make([]votePosition, bits)
+		for i := range bits {
+			positions[i] = votePosition{committee: attestationData.Index, offset: i, committeeSize: bits}
+		}
+
+		return positions, nil
+	}
+
+	// From Electra the attestation data index is not a committee index (in Gloas it is a payload vote),
+	// and the aggregation bits cover each committee set in the committee bits in turn.
+	committeeBits, err := attestation.CommitteeBits()
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to obtain attestation committee bits")
+	}
+	sizes, err := c.committeeSizesAtSlot(ctx, attestationData.Slot)
+	if err != nil {
+		return nil, err
+	}
+	positions := make([]votePosition, 0, bits)
+	for _, index := range committeeBits.BitIndices() {
+		committee := phase0.CommitteeIndex(index)
+		size, exists := sizes[committee]
+		if !exists {
+			return nil, fmt.Errorf("no information for committee %d at slot %d", committee, attestationData.Slot)
+		}
+		for offset := range size {
+			positions = append(positions, votePosition{committee: committee, offset: offset, committeeSize: size})
+		}
+	}
+	if uint64(len(positions)) != bits {
+		return nil, fmt.Errorf("committee bits cover %d validators but aggregation bits cover %d", len(positions), bits)
+	}
+
+	return positions, nil
+}
+
+// committeeSizesAtSlot provides the size of each committee at the given slot.
+func (c *command) committeeSizesAtSlot(ctx context.Context, slot phase0.Slot) (map[phase0.CommitteeIndex]uint64, error) {
+	if sizes, exists := c.committeeSizes[slot]; exists {
+		return sizes, nil
+	}
+
+	// Obtain the committees from the head state, which every node holds, rather than from the
+	// state at the slot, which nodes may have pruned.  The epoch parameter provides the committees
+	// for past epochs.
+	epoch := c.chainTime.SlotToEpoch(slot)
+	response, err := c.committeesProvider.BeaconCommittees(ctx, &api.BeaconCommitteesOpts{ //nolint:exhaustruct_v5
+		State: "head",
+		Epoch: &epoch,
+	})
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to obtain beacon committees")
+	}
+	// The response covers every slot in the epoch, so keep all of it.
+	for _, committee := range response.Data {
+		if _, exists := c.committeeSizes[committee.Slot]; !exists {
+			c.committeeSizes[committee.Slot] = make(map[phase0.CommitteeIndex]uint64)
+		}
+		c.committeeSizes[committee.Slot][committee.Index] = uint64(len(committee.Validators))
+	}
+	if _, exists := c.committeeSizes[slot]; !exists {
+		// Avoid requesting the same data again.
+		c.committeeSizes[slot] = make(map[phase0.CommitteeIndex]uint64)
+	}
+
+	return c.committeeSizes[slot], nil
+}
+
+func hasVote(votes map[phase0.Slot]map[phase0.CommitteeIndex]bitfield.Bitlist, slot phase0.Slot, position votePosition) bool {
+	committeeVotes, exists := votes[slot][position.committee]
+	if !exists {
+		return false
+	}
+
+	return committeeVotes.BitAt(position.offset)
+}
+
+func setVote(votes map[phase0.Slot]map[phase0.CommitteeIndex]bitfield.Bitlist, slot phase0.Slot, position votePosition) {
+	if _, exists := votes[slot]; !exists {
+		votes[slot] = make(map[phase0.CommitteeIndex]bitfield.Bitlist)
+	}
+	if _, exists := votes[slot][position.committee]; !exists {
+		votes[slot][position.committee] = bitfield.NewBitlist(position.committeeSize)
+	}
+	votes[slot][position.committee].SetBitAt(position.offset, true)
 }
 
 func (c *command) setup(ctx context.Context) error {
@@ -330,6 +440,11 @@ func (c *command) setup(ctx context.Context) error {
 	c.blockHeadersProvider, isProvider = c.eth2Client.(eth2client.BeaconBlockHeadersProvider)
 	if !isProvider {
 		return errors.New("connection does not provide beacon block header information")
+	}
+
+	c.committeesProvider, isProvider = c.eth2Client.(eth2client.BeaconCommitteesProvider)
+	if !isProvider {
+		return errors.New("connection does not provide beacon committee information")
 	}
 
 	specProvider, isProvider := c.eth2Client.(eth2client.SpecProvider)
@@ -531,6 +646,13 @@ func (c *command) analyzeSyncCommittees(_ context.Context, block *spec.Versioned
 	case spec.DataVersionFulu:
 		c.analysis.SyncCommitee.Contributions = int(block.Fulu.Message.Body.SyncAggregate.SyncCommitteeBits.Count())
 		c.analysis.SyncCommitee.PossibleContributions = int(block.Fulu.Message.Body.SyncAggregate.SyncCommitteeBits.Len())
+		c.analysis.SyncCommitee.Score = float64(c.syncRewardWeight) / float64(c.weightDenominator)
+		c.analysis.SyncCommitee.Value = c.analysis.SyncCommitee.Score * float64(c.analysis.SyncCommitee.Contributions)
+		c.analysis.Value += c.analysis.SyncCommitee.Value
+		return nil
+	case spec.DataVersionGloas:
+		c.analysis.SyncCommitee.Contributions = int(block.Gloas.Message.Body.SyncAggregate.SyncCommitteeBits.Count())
+		c.analysis.SyncCommitee.PossibleContributions = int(block.Gloas.Message.Body.SyncAggregate.SyncCommitteeBits.Len())
 		c.analysis.SyncCommitee.Score = float64(c.syncRewardWeight) / float64(c.weightDenominator)
 		c.analysis.SyncCommitee.Value = c.analysis.SyncCommitee.Score * float64(c.analysis.SyncCommitee.Contributions)
 		c.analysis.Value += c.analysis.SyncCommitee.Value

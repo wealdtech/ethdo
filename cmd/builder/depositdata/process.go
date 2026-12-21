@@ -23,13 +23,14 @@ import (
 	"github.com/pkg/errors"
 	"github.com/wealdtech/ethdo/signing"
 	ethdoutil "github.com/wealdtech/ethdo/util"
+	e2types "github.com/wealdtech/go-eth2-types/v2"
 	util "github.com/wealdtech/go-eth2-util"
 )
 
 // minDepositAmount is the minimum builder deposit, in Gwei (BUILDER_MIN_DEPOSIT in EIP-8282).
 const minDepositAmount = 1000000000
 
-func process(data *dataIn) ([]*dataOut, error) {
+func process(ctx context.Context, data *dataIn) ([]*dataOut, error) {
 	if data == nil {
 		return nil, errors.New("no data")
 	}
@@ -43,40 +44,57 @@ func process(data *dataIn) ([]*dataOut, error) {
 		return nil, err
 	}
 
-	results := make([]*dataOut, 0, len(data.builderAccounts))
-	for _, builderAccount := range data.builderAccounts {
-		builderPubKey, err := ethdoutil.BestPublicKey(builderAccount)
-		if err != nil {
-			return nil, errors.Wrap(err, "builder account does not provide a public key")
-		}
-
-		var pubKey spec.BLSPubKey
-		copy(pubKey[:], builderPubKey.Marshal())
-		depositMessage := &spec.DepositMessage{
-			PublicKey:             pubKey,
-			WithdrawalCredentials: withdrawalCredentials,
-			Amount:                data.amount,
-		}
-		root, err := depositMessage.HashTreeRoot()
-		if err != nil {
-			return nil, errors.Wrap(err, "failed to generate deposit message root")
-		}
-
-		sig, err := signing.SignRoot(context.Background(), builderAccount, data.passphrases, root, *data.domain)
-		if err != nil {
-			return nil, errors.Wrap(err, "failed to sign deposit message")
-		}
-
-		results = append(results, &dataOut{
-			raw:                   data.raw,
-			account:               builderAccount.Name(),
-			pubKey:                pubKey,
-			withdrawalCredentials: withdrawalCredentials,
-			amount:                data.amount,
-			signature:             sig,
-			forkVersion:           *data.forkVersion,
-		})
+	builderAccount := data.builderAccount
+	builderPubKey, err := ethdoutil.BestPublicKey(builderAccount)
+	if err != nil {
+		return nil, errors.Wrap(err, "builder account does not provide a public key")
 	}
+
+	var pubKey spec.BLSPubKey
+	copy(pubKey[:], builderPubKey.Marshal())
+	depositMessage := &spec.DepositMessage{
+		PublicKey:             pubKey,
+		WithdrawalCredentials: withdrawalCredentials,
+		Amount:                data.amount,
+	}
+	root, err := depositMessage.HashTreeRoot()
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to generate deposit message root")
+	}
+
+	sig, err := signing.SignRoot(ctx, builderAccount, data.passphrases, root, *data.domain)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to sign deposit message")
+	}
+
+	// Ensure the signature is valid for the public key that is emitted; for distributed accounts
+	// the signer may only be able to provide a signature from a share of the key.
+	e2sig, err := e2types.BLSSignatureFromBytes(sig[:])
+	if err != nil {
+		return nil, errors.Wrap(err, "invalid deposit signature")
+	}
+	verified, err := ethdoutil.VerifyRoot(builderAccount, root, *data.domain, e2sig)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to verify deposit signature")
+	}
+	if !verified {
+		return nil, errors.New("deposit signature does not verify against the builder public key")
+	}
+
+	label := builderAccount.Name()
+	if data.builderWallet != nil {
+		label = fmt.Sprintf("%s/%s", data.builderWallet.Name(), builderAccount.Name())
+	}
+
+	results := []*dataOut{{
+		raw:                   data.raw,
+		account:               label,
+		pubKey:                pubKey,
+		withdrawalCredentials: withdrawalCredentials,
+		amount:                data.amount,
+		signature:             sig,
+		forkVersion:           *data.forkVersion,
+	}}
 
 	return results, nil
 }
@@ -90,6 +108,9 @@ func createWithdrawalCredentials(address string) ([]byte, error) {
 	if len(addressBytes) != 20 {
 		return nil, errors.New("withdrawal address must be exactly 20 bytes in length")
 	}
+	if allZero(addressBytes) {
+		return nil, errors.New("withdrawal address must not be the zero address")
+	}
 	if checksummed := addressBytesToEIP55(addressBytes); checksummed != address {
 		return nil, fmt.Errorf("withdrawal address checksum does not match (expected %s)", checksummed)
 	}
@@ -99,6 +120,16 @@ func createWithdrawalCredentials(address string) ([]byte, error) {
 	copy(withdrawalCredentials[12:32], addressBytes)
 
 	return withdrawalCredentials, nil
+}
+
+func allZero(data []byte) bool {
+	for _, b := range data {
+		if b != 0 {
+			return false
+		}
+	}
+
+	return true
 }
 
 // addressBytesToEIP55 converts a byte array in to an EIP-55 string format.

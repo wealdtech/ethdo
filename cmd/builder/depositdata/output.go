@@ -14,6 +14,7 @@
 package depositdata
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -30,6 +31,16 @@ type dataOut struct {
 	forkVersion           spec.Version
 }
 
+type jsonDeposit struct {
+	Name                  string `json:"name"`
+	Account               string `json:"account"`
+	PubKey                string `json:"pubkey"`
+	WithdrawalCredentials string `json:"withdrawal_credentials"`
+	Signature             string `json:"signature"`
+	Amount                uint64 `json:"amount"`
+	ForkVersion           string `json:"fork_version"`
+}
+
 func output(data []*dataOut) (string, error) {
 	outputs := make([]string, 0, len(data))
 	for _, datum := range data {
@@ -43,15 +54,19 @@ func output(data []*dataOut) (string, error) {
 			))
 			continue
 		}
-		outputs = append(outputs, fmt.Sprintf(`{"name":"Deposit for %s","account":"%s","pubkey":"%#x","withdrawal_credentials":"%#x","signature":"%#x","amount":%d,"fork_version":"%#x"}`,
-			datum.account,
-			datum.account,
-			datum.pubKey,
-			datum.withdrawalCredentials,
-			datum.signature,
-			datum.amount,
-			datum.forkVersion,
-		))
+		jsonOut, err := json.Marshal(&jsonDeposit{
+			Name:                  fmt.Sprintf("Deposit for %s", datum.account),
+			Account:               datum.account,
+			PubKey:                fmt.Sprintf("%#x", datum.pubKey),
+			WithdrawalCredentials: fmt.Sprintf("%#x", datum.withdrawalCredentials),
+			Signature:             fmt.Sprintf("%#x", datum.signature),
+			Amount:                uint64(datum.amount),
+			ForkVersion:           fmt.Sprintf("%#x", datum.forkVersion),
+		})
+		if err != nil {
+			return "", err
+		}
+		outputs = append(outputs, string(jsonOut))
 	}
 
 	return fmt.Sprintf("[%s]", strings.Join(outputs, ",")), nil

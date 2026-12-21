@@ -1,4 +1,5 @@
 dev:
+ - add `builder depositdata` to generate deposit data for the builder deposit contract (builder-only; `deposit verify` is validator-only)
  - add opt-in dynamic SSZ decoding for non-mainnet presets in `validator exit`
  - skip the public mainnet fallback when custom spec support is enabled
  

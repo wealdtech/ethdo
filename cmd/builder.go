@@ -29,6 +29,3 @@ var builderCmd = &cobra.Command{
 func init() {
 	RootCmd.AddCommand(builderCmd)
 }
-
-func builderFlags(_ *cobra.Command) {
-}

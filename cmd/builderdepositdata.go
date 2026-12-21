@@ -31,6 +31,8 @@ var builderDepositDataCmd = &cobra.Command{
 
 The information generated can be used to create a transaction to the builder deposit contract.
 
+Note that this is builder-only; "ethdo deposit verify" does not support it. The transaction must also attach the signed amount plus the contract's current fee.
+
 In quiet mode this will return 0 if the data can be generated correctly, otherwise 1.`,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		res, err := builderdepositdata.Run(cmd)
@@ -47,7 +49,6 @@ In quiet mode this will return 0 if the data can be generated correctly, otherwi
 
 func init() {
 	builderCmd.AddCommand(builderDepositDataCmd)
-	builderFlags(builderDepositDataCmd)
 	builderDepositDataCmd.Flags().String("builderaccount", "", "Account carrying out the building")
 	builderDepositDataCmd.Flags().String("withdrawaladdress", "", "Ethereum 1 address of the account to which the builder funds will be withdrawn")
 	builderDepositDataCmd.Flags().String("depositvalue", "", "Value of the amount to be deposited")

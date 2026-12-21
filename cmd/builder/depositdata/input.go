@@ -17,6 +17,8 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"math/big"
+	"os"
 	"strings"
 	"time"
 
@@ -38,7 +40,8 @@ type dataIn struct {
 	timeout           time.Duration
 	withdrawalAddress string
 	amount            spec.Gwei
-	builderAccounts   []e2wtypes.Account
+	builderWallet     e2wtypes.Wallet
+	builderAccount    e2wtypes.Account
 	forkVersion       *spec.Version
 	domain            *spec.Domain
 	passphrases       []string
@@ -65,12 +68,9 @@ func input() (*dataIn, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), data.timeout)
 	defer cancel()
 	var err error
-	_, data.builderAccounts, err = ethdoutil.WalletAndAccountsFromPath(ctx, viper.GetString("builderaccount"))
+	data.builderWallet, data.builderAccount, err = ethdoutil.WalletAndAccountFromPath(ctx, viper.GetString("builderaccount"))
 	if err != nil {
-		return nil, errors.New("failed to obtain builder account")
-	}
-	if len(data.builderAccounts) == 0 {
-		return nil, errors.New("unknown builder account")
+		return nil, errors.Wrap(err, "failed to obtain builder account")
 	}
 
 	data.passphrases = ethdoutil.GetPassphrases()
@@ -83,11 +83,19 @@ func input() (*dataIn, error) {
 	if viper.GetString("depositvalue") == "" {
 		return nil, errors.New("deposit value is required")
 	}
-	amount, err := string2eth.StringToGWei(viper.GetString("depositvalue"))
+	wei, err := string2eth.StringToWei(viper.GetString("depositvalue"))
 	if err != nil {
 		return nil, errors.Wrap(err, "deposit value is invalid")
 	}
-	data.amount = spec.Gwei(amount)
+	gweiMultiplier := big.NewInt(1_000_000_000)
+	gwei, remainder := new(big.Int).QuoRem(wei, gweiMultiplier, new(big.Int))
+	if remainder.Sign() != 0 {
+		return nil, errors.New("deposit value must be a whole number of Gwei")
+	}
+	if !gwei.IsUint64() {
+		return nil, errors.New("deposit value is too large")
+	}
+	data.amount = spec.Gwei(gwei.Uint64())
 
 	// Default to mainnet.
 	if viper.GetString("forkversion") != "" {
@@ -102,10 +110,10 @@ func input() (*dataIn, error) {
 	}
 
 	copy(data.domain[:], e2types.Domain(builderDepositDomainType, data.forkVersion[:], e2types.ZeroGenesisValidatorsRoot))
-	if data.debug {
-		fmt.Printf("Deposit domain is %#x\n", builderDepositDomainType)
-		fmt.Printf("Fork version is %#x\n", *data.forkVersion)
-		fmt.Printf("Signature domain is %#x\n", *data.domain)
+	if data.debug && !viper.GetBool("quiet") {
+		fmt.Fprintf(os.Stderr, "Deposit domain is %#x\n", builderDepositDomainType)
+		fmt.Fprintf(os.Stderr, "Fork version is %#x\n", *data.forkVersion)
+		fmt.Fprintf(os.Stderr, "Signature domain is %#x\n", *data.domain)
 	}
 
 	return data, nil

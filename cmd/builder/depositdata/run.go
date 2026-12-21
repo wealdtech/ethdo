@@ -31,7 +31,9 @@ func Run(cmd *cobra.Command) (string, error) {
 	// Further errors do not need a usage report.
 	cmd.SilenceUsage = true
 
-	dataOut, err := process(dataIn)
+	ctx, cancel := context.WithTimeout(context.Background(), dataIn.timeout)
+	defer cancel()
+	dataOut, err := process(ctx, dataIn)
 	if err != nil {
 		switch {
 		case errors.Is(err, context.DeadlineExceeded):
